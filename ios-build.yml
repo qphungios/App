@@ -74,8 +74,8 @@ jobs:
           ditto "$APP_PATH" build/ios/ipa/Payload/IpaProxy.app
 
           /usr/libexec/PlistBuddy \
-            -c "Set :CFBundleIdentifier com.qphungios.ipaproxy" \
-            build/ios/ipa/Payload/te le @qphungios.app/Info.plist
+            -c "Set :CFBundleIdentifier com.tiendat.ipaproxy" \
+            build/ios/ipa/Payload/IpaProxy.app/Info.plist
 
           cd build/ios/ipa
           /usr/bin/zip -qry IpaProxy-unsigned.ipa Payload
