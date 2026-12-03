@@ -78,10 +78,6 @@ struct PackageRepositoryPackageDocument: Decodable {
 enum RepositoryPackageKind: String, Codable, Hashable {
     case patch
     case wallpaper
-    /// Upstream release IPA (AltStore-format sources): downloaded to
-    /// Documents/3106/IPAs and handed to the share sheet for the user's own
-    /// signing tool — no in-app install is attempted.
-    case ipa
 }
 
 struct PackageOSRange: Codable, Hashable {
@@ -239,6 +235,11 @@ enum PackageRepositoryLimits {
     static let maximumScreenshotCount = 12
 }
 
+enum PackageRepositoryDefaults {
+    static let catalogURL = URL(
+        string: "https://raw.githubusercontent.com/YangJiiii/3105-repo/main/sources.json"
+    )!
+}
 
 enum PackageRepositoryURLPolicy {
     static func validate(_ url: URL) throws -> URL {

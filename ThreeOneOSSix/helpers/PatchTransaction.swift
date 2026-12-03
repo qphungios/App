@@ -101,10 +101,8 @@ enum PatchTransaction {
         backupRoot: URL,
         containerResolver: (String) throws -> URL,
         beforeWrite: ((Int) throws -> Void)? = nil,
-        fileManager: FileManager = .default,
-        backupCenter: BackupCenter? = nil
+        fileManager: FileManager = .default
     ) throws -> PatchTransactionReceipt {
-        let applyStarted = ProcessInfo.processInfo.systemUptime
         guard !project.rules.isEmpty || !project.directories.isEmpty else {
             throw PatchPackageError.invalidProject
         }
@@ -212,7 +210,6 @@ enum PatchTransaction {
         do {
             try fileManager.createDirectory(at: transactionDirectory, withIntermediateDirectories: true)
         } catch {
-            log("patch: transaction directory creation failed: \(error)")
             throw PatchPackageError.applyFailed
         }
 
@@ -225,10 +222,8 @@ enum PatchTransaction {
                 containerFingerprint: containerFingerprint(resolved.containerRoot)
             )
         }
-        let backupPreparationStarted = ProcessInfo.processInfo.systemUptime
         do {
             for resolved in resolvedRules {
-                let itemStarted = ProcessInfo.processInfo.systemUptime
                 let existed = fileManager.fileExists(atPath: resolved.target.path)
                 let backupFilename = existed ? "\(resolved.rule.id.uuidString).original" : nil
                 let appliedFilename = project.isPrivate
@@ -237,9 +232,7 @@ enum PatchTransaction {
                 var originalDigest: Data?
                 if let backupFilename {
                     let backupURL = transactionDirectory.appendingPathComponent(backupFilename)
-                    // APFS clonefile creates a copy-on-write snapshot when supported,
-                    // avoiding a full byte-for-byte copy for large game assets.
-                    try cloneOrCopy(from: resolved.target, to: backupURL, fileManager: fileManager)
+                    try fileManager.copyItem(at: resolved.target, to: backupURL)
                     originalDigest = try digestFile(backupURL)
                 }
                 let replacementDigest = digest(resolved.rule.replacementData)
@@ -250,10 +243,6 @@ enum PatchTransaction {
                         throw PatchPackageError.applyFailed
                     }
                 }
-                log(String(format: "patch-timing prepare-file %@ %.3fs (%lld bytes)",
-                           resolved.rule.relativePath,
-                           ProcessInfo.processInfo.systemUptime - itemStarted,
-                           Int64(resolved.rule.replacementData.count)))
                 records.append(Record(
                     ruleID: resolved.rule.id,
                     bundleID: resolved.rule.bundleID,
@@ -266,12 +255,9 @@ enum PatchTransaction {
                     appliedFilename: appliedFilename
                 ))
             }
-            log(String(format: "patch-timing backup-preparation-total %.3fs",
-                       ProcessInfo.processInfo.systemUptime - backupPreparationStarted))
         } catch let error as PatchPackageError {
             throw error
         } catch {
-            log("patch: backup preparation failed: \(error)")
             throw PatchPackageError.applyFailed
         }
 
@@ -288,75 +274,36 @@ enum PatchTransaction {
         do {
             try writeJournal(journal, to: journalURL)
         } catch {
-            log("patch: journal preparation failed: \(error)")
             throw PatchPackageError.applyFailed
         }
 
-        var targetGrants: [Int64] = []
-        defer {
-            for grant in targetGrants { SandboxAccess.release(grant) }
-        }
-
-        let writePhaseStarted = ProcessInfo.processInfo.systemUptime
         do {
             for resolved in resolvedDirectories where !fileManager.fileExists(atPath: resolved.target.path) {
-                // The container-root grant is not always enough to create or
-                // write nested paths; ask for each target's own folder too.
-                let parentGrant = ContainerStore.grantContainerAccess(
-                    resolved.target.deletingLastPathComponent().path
-                )
-                if parentGrant >= 0 { targetGrants.append(parentGrant) }
                 try fileManager.createDirectory(
                     at: resolved.target,
                     withIntermediateDirectories: false
                 )
             }
             for (index, resolved) in resolvedRules.enumerated() {
-                let itemStarted = ProcessInfo.processInfo.systemUptime
                 try beforeWrite?(index)
-                let parentGrant = ContainerStore.grantContainerAccess(
-                    resolved.target.deletingLastPathComponent().path
+                try atomicWrite(
+                    resolved.rule.replacementData,
+                    to: resolved.target,
+                    preservingExistingAttributes: true,
+                    fileManager: fileManager
                 )
-                if parentGrant >= 0 { targetGrants.append(parentGrant) }
-                if let backupCenter {
-                    // PatchTransaction has already persisted and verified the original
-                    // file in its own recovery journal. Creating another BackupCenter
-                    // version + original snapshot here duplicates large file I/O.
-                    // Keep the in-place writer (inode/xattrs preserving), then verify
-                    // the destination against the transaction's precomputed SHA-256.
-                    try backupCenter.writeDataInPlace(
-                        resolved.rule.replacementData,
-                        to: resolved.target
-                    )
-                } else {
-                    try atomicWrite(
-                        resolved.rule.replacementData,
-                        to: resolved.target,
-                        preservingExistingAttributes: true,
-                        fileManager: fileManager
-                    )
-                }
                 guard try digestFile(resolved.target) == records[index].replacementDigest else {
                     throw PatchPackageError.applyFailed
                 }
-                log(String(format: "patch-timing write-file %@ %.3fs",
-                           resolved.rule.relativePath,
-                           ProcessInfo.processInfo.systemUptime - itemStarted))
             }
-            log(String(format: "patch-timing write-phase-total %.3fs",
-                       ProcessInfo.processInfo.systemUptime - writePhaseStarted))
             journal.status = .applied
             try writeJournal(journal, to: journalURL)
-            log(String(format: "patch-timing apply-total %.3fs files=%d",
-                       ProcessInfo.processInfo.systemUptime - applyStarted,
-                       resolvedRules.count))
             return PatchTransactionReceipt(
                 id: transactionID,
                 projectID: project.id,
                 journalURL: journalURL
             )
         } catch {
-            log("patch: write phase failed; starting rollback: \(error)")
             do {
                 try restoreRecords(
                     records,
@@ -369,7 +316,7 @@ enum PatchTransaction {
                 journal.status = .rolledBack
                 try writeJournal(journal, to: journalURL)
             } catch {
-                log("patch: rollback failed; recovery journal and backups retained: \(error)")
+                // Preserve the prepared journal and backups for explicit recovery.
             }
             throw PatchPackageError.applyFailed
         }
@@ -539,36 +486,6 @@ enum PatchTransaction {
             }
         } catch {
             throw PatchPackageError.resetFailed
-        }
-    }
-
-    static func latestAppliedReceipt(
-        projectID: UUID,
-        backupRoot: URL,
-        fileManager: FileManager = .default
-    ) -> PatchTransactionReceipt? {
-        let projectDirectory = backupRoot.appendingPathComponent(projectID.uuidString, isDirectory: true)
-        guard let directories = try? fileManager.contentsOfDirectory(
-            at: projectDirectory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else { return nil }
-
-        return directories.compactMap { directory -> (Journal, URL)? in
-            let url = directory.appendingPathComponent(journalFilename)
-            guard let journal = try? readJournal(url),
-                  (minimumSchemaVersion...schemaVersion).contains(journal.schemaVersion),
-                  journal.status == .applied else { return nil }
-            return (journal, url)
-        }
-        .sorted { $0.0.createdAt > $1.0.createdAt }
-        .first
-        .map {
-            PatchTransactionReceipt(
-                id: $0.0.transactionID,
-                projectID: $0.0.projectID,
-                journalURL: $0.1
-            )
         }
     }
 
@@ -989,29 +906,6 @@ enum PatchTransaction {
         return leftDepth == rightDepth ? lhs < rhs : leftDepth < rightDepth
     }
 
-    /// Prefer APFS copy-on-write cloning for transaction backups. Fall back
-    /// to FileManager.copyItem on filesystems that do not support clonefile.
-    private static func cloneOrCopy(
-        from source: URL,
-        to destination: URL,
-        fileManager: FileManager
-    ) throws {
-        var cloned = false
-        source.withUnsafeFileSystemRepresentation { sourcePath in
-            destination.withUnsafeFileSystemRepresentation { destinationPath in
-                guard let sourcePath, let destinationPath else { return }
-                cloned = clonefile(sourcePath, destinationPath, 0) == 0
-            }
-        }
-        guard !cloned else { return }
-        do {
-            try fileManager.copyItem(at: source, to: destination)
-        } catch {
-            log("patch: backup clone/copy failed for \(source.lastPathComponent): \(error)")
-            throw PatchPackageError.applyFailed
-        }
-    }
-
     private static func atomicWrite(
         _ data: Data,
         to target: URL,
@@ -1019,7 +913,7 @@ enum PatchTransaction {
         fileManager: FileManager
     ) throws {
         let staging = target.deletingLastPathComponent()
-            .appendingPathComponent(".3106-patch-\(UUID().uuidString)")
+            .appendingPathComponent(".3105-patch-\(UUID().uuidString)")
         var attributes: [FileAttributeKey: Any] = [:]
         if preservingExistingAttributes,
            let current = try? fileManager.attributesOfItem(atPath: target.path) {
@@ -1045,7 +939,7 @@ enum PatchTransaction {
         fileManager: FileManager
     ) throws {
         let staging = target.deletingLastPathComponent()
-            .appendingPathComponent(".3106-restore-\(UUID().uuidString)")
+            .appendingPathComponent(".3105-restore-\(UUID().uuidString)")
         defer { try? fileManager.removeItem(at: staging) }
         try fileManager.copyItem(at: source, to: staging)
         if preservingExistingAttributes,

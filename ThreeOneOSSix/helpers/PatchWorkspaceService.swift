@@ -7,7 +7,7 @@ enum PatchWorkspaceService {
         var displayName: String
     }
 
-    private static let manifestFilename = ".3106-project.plist"
+    private static let manifestFilename = ".3105-project.plist"
     private static let manifestSchemaVersion = 1
 
     static func documentsRootURL(fileManager: FileManager = .default) throws -> URL {
@@ -21,19 +21,7 @@ enum PatchWorkspaceService {
 
     static func patchesRootURL(fileManager: FileManager = .default) throws -> URL {
         let documents = try documentsRootURL(fileManager: fileManager)
-        // Keep editable project workspaces out of ordinary Files/Filza listings.
-        // Existing workspaces are moved intact on the first launch after update.
-        let legacyRoot = documents.appendingPathComponent("Patches", isDirectory: true)
-        let root = documents.appendingPathComponent(".Patches", isDirectory: true)
-        if !fileManager.fileExists(atPath: root.path),
-           fileManager.fileExists(atPath: legacyRoot.path) {
-            do {
-                try fileManager.moveItem(at: legacyRoot, to: root)
-            } catch {
-                // Preserve the old workspace if the move is not possible.
-                log("patch: hidden workspace migration deferred")
-            }
-        }
+        let root = documents.appendingPathComponent("Patches", isDirectory: true)
         try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }
@@ -60,7 +48,7 @@ enum PatchWorkspaceService {
             fileManager: fileManager
         )
         let staging = root.appendingPathComponent(
-            ".3106-workspace-\(UUID().uuidString)",
+            ".3105-workspace-\(UUID().uuidString)",
             isDirectory: true
         )
         defer { try? fileManager.removeItem(at: staging) }
@@ -145,7 +133,7 @@ enum PatchWorkspaceService {
             fileManager: fileManager
         )
         let displaced = root.appendingPathComponent(
-            ".3106-displaced-workspace-\(UUID().uuidString)",
+            ".3105-displaced-workspace-\(UUID().uuidString)",
             isDirectory: true
         )
 

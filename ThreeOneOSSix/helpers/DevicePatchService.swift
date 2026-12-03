@@ -1,35 +1,21 @@
 import Foundation
 
 enum DevicePatchService {
-    @MainActor
-static func apply(
-    project: PatchProject,
-    licenseManager: LicenseManager,
-    authorizationAlreadyValidated: Bool = false
-) async throws -> PatchTransactionReceipt {
-
-    // The caller may run the Worker enable-check and License authorization
-    // concurrently. Keep the default secure path for every other caller.
-    if !authorizationAlreadyValidated {
-        try await licenseManager.authorizePatch(action: "patch_apply")
-    }
-
-    let bundleIDs = orderedBundleIdentifiers(in: project)
-
-    return try withResolvedContainers(bundleIDs: bundleIDs) { roots in
-        try PatchTransaction.apply(
-            project: project,
-            backupRoot: try PatchProjectLibrary.backupRootURL(),
-            containerResolver: { bundleID in
-                guard let root = roots[bundleID] else {
-                    throw PatchPackageError.targetAppUnavailable(bundleID)
+    static func apply(project: PatchProject) throws -> PatchTransactionReceipt {
+        let bundleIDs = orderedBundleIdentifiers(in: project)
+        return try withResolvedContainers(bundleIDs: bundleIDs) { roots in
+            try PatchTransaction.apply(
+                project: project,
+                backupRoot: try PatchProjectLibrary.backupRootURL(),
+                containerResolver: { bundleID in
+                    guard let root = roots[bundleID] else {
+                        throw PatchPackageError.targetAppUnavailable(bundleID)
+                    }
+                    return root
                 }
-                return root
-            },
-            backupCenter: .shared
-        )
+            )
+        }
     }
-}
 
     static func inspectRestore(receipt: PatchTransactionReceipt) throws -> PatchRestoreInspection {
         let bundleIDs = try PatchTransaction.requiredBundleIdentifiers(for: receipt)
@@ -89,11 +75,6 @@ static func apply(
         return PatchTransaction.latestReceipt(projectID: projectID, backupRoot: backupRoot)
     }
 
-    static func latestAppliedReceipt(projectID: UUID) -> PatchTransactionReceipt? {
-        guard let backupRoot = try? PatchProjectLibrary.backupRootURL() else { return nil }
-        return PatchTransaction.latestAppliedReceipt(projectID: projectID, backupRoot: backupRoot)
-    }
-
     private static func orderedBundleIdentifiers(in project: PatchProject) -> [String] {
         project.allBundleIdentifiers
     }
@@ -103,20 +84,12 @@ static func apply(
         operation: ([String: URL]) throws -> T
     ) throws -> T {
         var roots: [String: URL] = [:]
-        var grants: [Int64] = []
-        defer {
-            for grant in grants { SandboxAccess.release(grant) }
-        }
 
         for bundleID in bundleIDs {
             guard let path = ContainerStore.resolveAppContainerPath(bundleID: bundleID),
                   ContainerStore.isApplicationContainerPath(path) else {
                 throw PatchPackageError.targetAppUnavailable(bundleID)
             }
-            // Keep the token for the whole transaction; a release before the
-            // copy/restore would revoke it on bad_query.
-            let grant = ContainerStore.grantContainerAccess(path)
-            if grant >= 0 { grants.append(grant) }
             roots[bundleID] = PatchPathValidator.canonicalFileURL(URL(fileURLWithPath: path, isDirectory: true))
         }
         return try operation(roots)

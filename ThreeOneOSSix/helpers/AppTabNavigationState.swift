@@ -7,64 +7,8 @@ enum AppSection: Int, CaseIterable, Identifiable {
     case installed
     case files
     case search
-    case cleaner
-    case wallpapers
-    case backup
 
     var id: Int { rawValue }
-}
-
-extension AppSection {
-    var titleKey: String {
-        switch self {
-        case .home: return "tab.features"
-        case .new: return "tab.new"
-        case .sources: return "tab.sources"
-        case .installed: return "tab.installed"
-        case .files: return "tab.files"
-        case .search: return "tab.search"
-        case .cleaner: return "tab.cleaner"
-        case .wallpapers: return "tab.wallpapers"
-        case .backup: return "tab.backup"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .home: return "square.grid.2x2.fill"
-        case .new: return "clock.fill"
-        case .sources: return "shippingbox.fill"
-        case .installed: return "tray.full.fill"
-        case .files: return "folder.fill"
-        case .search: return "magnifyingglass"
-        case .cleaner: return "sparkles"
-        case .wallpapers: return "photo.on.rectangle.angled"
-        case .backup: return "externaldrive.badge.timemachine"
-        }
-    }
-}
-
-enum TabBarSelection {
-    static let storageKey = "tabbar.selection"
-    static let maxSections = 5
-    /// home(0), files(4), search(5), cleaner(6), backup(8)
-    static let defaultRaw = "0,4,5,6,8"
-    static let legacyDefaultRaw = "0,1,2,3,4"
-
-    static func sections(from raw: String) -> [AppSection] {
-        let selected = Set(raw.split(separator: ",").compactMap { Int($0) })
-        var result = AppSection.allCases.filter { section in
-            section == .home || selected.contains(section.rawValue)
-        }
-        if result.count > maxSections {
-            result = Array(result.prefix(maxSections))
-        }
-        return result
-    }
-
-    static func encode(_ sections: [AppSection]) -> String {
-        sections.map { String($0.rawValue) }.joined(separator: ",")
-    }
 }
 
 enum WallpaperFeatureSupportPolicy {
@@ -92,29 +36,23 @@ struct FeatureVisibility: Equatable {
     static let cleanerStorageKey = "feature.cleaner.enabled"
     static let developerModeStorageKey = "feature.developer_mode.enabled"
 
-    let selectedSections: [AppSection]
-    let wallpapersSupported: Bool
     let developerModeEnabled: Bool
 
-    init(
-        selectedSections: [AppSection],
-        wallpapersSupported: Bool,
-        developerModeEnabled: Bool
-    ) {
-        self.selectedSections = selectedSections
-        self.wallpapersSupported = wallpapersSupported
+    init(developerModeEnabled: Bool) {
         self.developerModeEnabled = developerModeEnabled
     }
 
     var visibleSections: [AppSection] {
-        // Fixed product shape: 功能 / 文件 / 搜索 / 清理 / 备份. Wallpapers,
-        // repository and patch entry points live inside the feature hub
-        // instead of the tab bar.
-        [.home, .files, .search, .cleaner, .backup]
+        AppSection.allCases.filter(isVisible)
     }
 
     func isVisible(_ section: AppSection) -> Bool {
-        visibleSections.contains(section)
+        switch section {
+        case .files:
+            return developerModeEnabled
+        default:
+            return true
+        }
     }
 }
 
@@ -162,21 +100,6 @@ struct FileBrowserDestination: Hashable {
     let startPath: String
     let title: String
     let bundleID: String?
-    let readOnly: Bool
-
-    init(
-        containerPath: String,
-        startPath: String,
-        title: String,
-        bundleID: String?,
-        readOnly: Bool = false
-    ) {
-        self.containerPath = containerPath
-        self.startPath = startPath
-        self.title = title
-        self.bundleID = bundleID
-        self.readOnly = readOnly
-    }
 }
 
 struct FilesTabState: Identifiable, Equatable {

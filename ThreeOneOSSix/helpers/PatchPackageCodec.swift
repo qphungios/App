@@ -4,16 +4,9 @@ import Foundation
 import Security
 
 enum PatchPackageCodec {
-    // Kept as "3105PATCH": the magic and the UUID-derived keys below are part of
-    // the on-disk package format. Renaming them would make every existing
-    // .3105/.3106 package undecryptable, so only the app identity changes.
     private static let magic = Data("3105PATCH\0".utf8)
-    // New packages are still written with schema 3. Reading is deliberately
-    // broader so compatible externally supplied packages (currently through v9)
-    // can be inspected and applied without changing the writer format.
     static let latestSchemaVersion = 3
     private static let minimumSchemaVersion = 1
-    private static let maximumReadableSchemaVersion = 9
 
     private struct Envelope: Codable {
         let schemaVersion: Int
@@ -213,10 +206,7 @@ enum PatchPackageCodec {
             throw PatchPackageError.invalidPasswordOrCorruptedPackage
         }
         try validate(project)
-        // When editing a package written by a newer compatible reader schema,
-        // migrate its payload to this app's current writer schema by default.
-        let schemaVersion = requestedSchemaVersion
-            ?? min(oldEnvelope.schemaVersion, latestSchemaVersion)
+        let schemaVersion = requestedSchemaVersion ?? oldEnvelope.schemaVersion
         guard (minimumSchemaVersion...latestSchemaVersion).contains(schemaVersion) else {
             throw PatchPackageError.unsupportedVersion
         }
@@ -389,7 +379,7 @@ enum PatchPackageCodec {
         } catch {
             throw PatchPackageError.invalidPasswordOrCorruptedPackage
         }
-        guard (minimumSchemaVersion...maximumReadableSchemaVersion).contains(envelope.schemaVersion) else {
+        guard (minimumSchemaVersion...latestSchemaVersion).contains(envelope.schemaVersion) else {
             throw PatchPackageError.unsupportedVersion
         }
         guard envelope.keyFingerprint.count == 32,
@@ -399,7 +389,7 @@ enum PatchPackageCodec {
         }
         if envelope.isPasswordProtected {
             guard envelope.publicContentKey == nil,
-                  (minimumSchemaVersion...maximumReadableSchemaVersion).contains(
+                  (minimumSchemaVersion...latestSchemaVersion).contains(
                     envelope.keyAADVersion ?? envelope.schemaVersion
                   ),
                   envelope.kdfSalt?.count == 16,

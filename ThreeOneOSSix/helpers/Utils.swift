@@ -6,66 +6,12 @@ import Combine
 // MARK: - Global logger
 class AppLog: ObservableObject {
     static let shared = AppLog()
-    private static let storageKey = "com.tiendat.appLog.entries"
-    private static let maximumEntries = 500
-
-    @Published var entries: [String] = [] {
-        didSet {
-            let bounded = Array(entries.suffix(Self.maximumEntries))
-            if bounded != entries {
-                entries = bounded
-                return
-            }
-            UserDefaults.standard.set(bounded, forKey: Self.storageKey)
-        }
-    }
-
-    private init() {
-        entries = UserDefaults.standard.stringArray(forKey: Self.storageKey) ?? []
-    }
-
-    func append(_ message: String) {
-        let timestamp = ISO8601DateFormatter().string(from: Date())
-        let line = "[\(timestamp)] \(message)"
-        DispatchQueue.main.async {
-            self.entries.append(line)
-        }
-    }
-
-    func clear() {
-        DispatchQueue.main.async {
-            self.entries.removeAll()
-        }
+    @Published var entries: [String] = []
+    func append(_ msg: String) {
+        DispatchQueue.main.async { self.entries.append(msg) }
     }
 }
-/// Original stderr, kept open before `setupLogCapture` redirects fd 2. Writing
-/// here lets `devicectl device process launch --console` see the same lines the
-/// in-app Log view shows; without it the redirect swallows everything.
-private var consoleStderrFD: Int32 = -1
-
-func log(_ msg: String) {
-    let line = "[3106/\(buildStamp)] \(msg)"
-    AppLog.shared.append(line)
-    let fd = consoleStderrFD
-    if fd >= 0 {
-        var bytes = Array(line.utf8)
-        bytes.append(0x0A)
-        bytes.withUnsafeBytes { buffer in
-            _ = write(fd, buffer.baseAddress, buffer.count)
-        }
-    }
-}
-
-/// Build stamp for every log line ("[3106/3.2.5-24] ..."), so a device log
-/// alone identifies which binary produced it (issue #3: testers reported
-/// logs from builds that no longer matched any released artifact).
-var buildStamp: String = {
-    let short = Bundle.main.object(
-        forInfoDictionaryKey: "CFBundleShortVersionString"
-    ) as? String ?? "0.0.0"
-    let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
-    return "\(short)-\(build)"
-}()
+func log(_ msg: String) { AppLog.shared.append("[3105] \(msg)") }
 
 // Retain the pipe for the app's lifetime so stdout/stderr stay redirected.
 private var logCapturePipe: Pipe?
@@ -74,9 +20,6 @@ private var logCapturePipe: Pipe?
 // exploit progress and failures are visible without a debugger.
 func setupLogCapture() {
     guard logCapturePipe == nil else { return }  // already set up
-    if consoleStderrFD < 0 {
-        consoleStderrFD = dup(STDERR_FILENO)
-    }
     let pipe = Pipe()
     logCapturePipe = pipe  // retain!
 
@@ -115,13 +58,6 @@ enum AppInfo {
     }
     static var doubleVersion: Double {
         let v = versionTuple; return Double(v.major) + Double(v.minor) / 10.0
-    }
-
-    /// The APP's own version (CFBundleShortVersionString) — NOT the OS
-    /// version. versionTuple above is the OS; do not confuse the two when
-    /// comparing against GitHub release tags.
-    static var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
     static var osBuild: String {
         var size: size_t = 0
@@ -192,3 +128,83 @@ enum AppPaths {
     static var backupsURL: URL { URL(fileURLWithPath: backups, isDirectory: true) }
 }
 
+enum AppUpdateChecker {
+    static let dismissedVersionKey = "update.dismissedVersion"
+    static let apiURL = URL(string: "https://api.github.com/repos/YangJiiii/3105/releases/latest")!
+    static let fallbackURL = URL(string: "https://github.com/YangJiiii/3105/releases/latest")!
+
+    struct Offer: Identifiable {
+        let id = UUID()
+        let version: String
+        let url: URL
+    }
+
+    static var currentVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "AppReleaseDisplayVersion") as? String
+            ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+            ?? "0"
+    }
+
+    static func dismiss(version: String) {
+        UserDefaults.standard.set(version, forKey: dismissedVersionKey)
+    }
+
+    static func check() async -> Offer? {
+        var request = URLRequest(url: apiURL)
+        request.timeoutInterval = 15
+        request.setValue("3105", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return nil
+            }
+            let decoded = try JSONDecoder().decode(GitHubRelease.self, from: data)
+            let remote = normalize(decoded.tagName)
+            guard !remote.isEmpty,
+                  isNewer(remote, than: currentVersion),
+                  UserDefaults.standard.string(forKey: dismissedVersionKey) != remote else {
+                return nil
+            }
+            let url = URL(string: decoded.htmlURL) ?? fallbackURL
+            return Offer(version: remote, url: url)
+        } catch {
+            return nil
+        }
+    }
+
+    private struct GitHubRelease: Decodable {
+        let tagName: String
+        let htmlURL: String
+
+        enum CodingKeys: String, CodingKey {
+            case tagName = "tag_name"
+            case htmlURL = "html_url"
+        }
+    }
+
+    static func normalize(_ version: String) -> String {
+        var value = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.lowercased().hasPrefix("v") {
+            value.removeFirst()
+        }
+        return value
+    }
+
+    static func isNewer(_ remote: String, than local: String) -> Bool {
+        let remoteParts = numericParts(normalize(remote))
+        let localParts = numericParts(normalize(local))
+        let count = max(remoteParts.count, localParts.count)
+        for i in 0..<count {
+            let r = i < remoteParts.count ? remoteParts[i] : 0
+            let l = i < localParts.count ? localParts[i] : 0
+            if r != l { return r > l }
+        }
+        return false
+    }
+
+    private static func numericParts(_ version: String) -> [Int] {
+        let core = version.split(separator: "-").first.map(String.init) ?? version
+        return core.split(separator: ".").compactMap { Int($0.filter(\.isNumber)) }
+    }
+}

@@ -16,34 +16,21 @@ enum WallpaperAccessProbe {
         requiredExtensionIdentifiers: Set<String>? = nil,
         fileManager: FileManager = .default
     ) throws -> WallpaperAccessReport {
-        // worse_query grants are path-scoped; the layout store and every
-        // descriptor directory must be granted before any mkdir/read.
-        let containerGrant = ContainerStore.grantContainerAccess(containerURL.path)
-        defer { SandboxAccess.release(containerGrant) }
-        var descriptorGrants: [Int64] = []
-        defer {
-            for grant in descriptorGrants { SandboxAccess.release(grant) }
-        }
-
         let layout = try WallpaperLayoutScanner.scan(
             containerURL: containerURL,
             rootValidator: rootValidator,
-            requiredExtensionIdentifiers: requiredExtensionIdentifiers,
-            allowSyntheticLayout: true,
             fileManager: fileManager
         )
         var descriptorCount = 0
         var customDescriptorCount = 0
         for descriptorDirectory in layout.extensionDescriptorDirectories.values {
-            let grant = ContainerStore.grantContainerAccess(descriptorDirectory.path)
-            if grant >= 0 { descriptorGrants.append(grant) }
             let children = (try? fileManager.contentsOfDirectory(
                 at: descriptorDirectory,
                 includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]
             )) ?? []
             for child in children {
                 let name = child.lastPathComponent
-                if name.hasPrefix(".") && !name.hasPrefix(".3106-wallpaper-") { continue }
+                if name.hasPrefix(".") && !name.hasPrefix(".3105-wallpaper-") { continue }
                 let values = try? child.resourceValues(
                     forKeys: [.isDirectoryKey, .isSymbolicLinkKey]
                 )
@@ -72,16 +59,11 @@ enum WallpaperAccessProbe {
                 continue
             }
 
-            let grant = ContainerStore.grantContainerAccess(descriptorDirectory.path)
-            if grant >= 0 { descriptorGrants.append(grant) }
             let probeURL = descriptorDirectory.appendingPathComponent(
-                ".3106-wallpaper-probe-\(UUID().uuidString)",
+                ".3105-wallpaper-probe-\(UUID().uuidString)",
                 isDirectory: true
             )
             let created = mkdir(probeURL.path, 0o700) == 0
-            if !created {
-                log("wallpaper: probe denied \(identifier) errno=\(errno) path=\(descriptorDirectory.path)")
-            }
             if created {
                 let descriptor = open(
                     probeURL.path,
@@ -109,48 +91,13 @@ enum WallpaperAccessProbe {
 }
 
 enum WallpaperDeviceAccessService {
-    /// Resolve PosterBoard's container without relying on MCM or the bundle-id
-    /// index alone: scan app-data containers for the poster store directory.
-    static func containerPath() -> String? {
-        if let path = ContainerStore.resolveAppContainerPath(
-            bundleID: "com.apple.PosterBoard"
-        ) {
-            log("wallpaper: PosterBoard container=\(path)")
-            return path
-        }
-
-        let identifiers = worse_query_path_identifiers()
-        if let path = identifiers.first(where: { $0.value == "com.apple.PosterBoard" })?.key {
-            log("wallpaper: PosterBoard container=\(path) (reverse index)")
-            return path
-        }
-
-        let storeRelativePath = WallpaperLayoutScanner.storeRelativePath
-        for directory in ContainerStore.enumerateDirectories(path: ContainerStore.appDataRoot) {
-            let grant = ContainerStore.grantContainerAccess(directory)
-            let storePath = (directory as NSString).appendingPathComponent(storeRelativePath)
-            let exists = FileManager.default.fileExists(atPath: storePath)
-            if grant >= 0 { SandboxAccess.release(grant) }
-            if exists {
-                log("wallpaper: PosterBoard container=\(directory) (poster store scan)")
-                return directory
-            }
-        }
-
-        let posterIDs = Set(
-            identifiers.values.filter { $0.localizedCaseInsensitiveContains("PosterBoard") }
-        )
-        log("wallpaper: PosterBoard container unavailable ids=\(posterIDs.sorted())")
-        return nil
-    }
-
     static func report(
         requiredExtensionIdentifiers: Set<String>? = nil
     ) throws -> WallpaperAccessReport {
 #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--simulate-wallpaper-data") {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-                "3106-Simulated-PosterBoard",
+                "3105-Simulated-PosterBoard",
                 isDirectory: true
             )
             let descriptors = root.appendingPathComponent(
@@ -164,26 +111,21 @@ enum WallpaperDeviceAccessService {
             )
             return try WallpaperAccessProbe.probe(
                 containerURL: root,
-                rootValidator: { WallpaperLayoutScanner.sameDirectory($0, root) },
+                rootValidator: { $0.standardizedFileURL == root.standardizedFileURL },
                 requiredExtensionIdentifiers: requiredExtensionIdentifiers
             )
         }
 #endif
-        guard let path = containerPath() else {
+        guard let path = ContainerStore.resolveAppContainerPath(
+            bundleID: "com.apple.PosterBoard"
+        ) else {
             throw WallpaperLabError.accessDenied
         }
-        do {
-            let report = try WallpaperAccessProbe.probe(
-                containerURL: URL(fileURLWithPath: path, isDirectory: true),
-                rootValidator: { ContainerStore.isApplicationContainerPath($0.path) },
-                requiredExtensionIdentifiers: requiredExtensionIdentifiers
-            )
-            log("wallpaper: canInstall=\(report.canInstall) denied=\(report.deniedExtensionIdentifiers)")
-            return report
-        } catch {
-            log("wallpaper: probe failed error=\(error)")
-            throw error
-        }
+        return try WallpaperAccessProbe.probe(
+            containerURL: URL(fileURLWithPath: path, isDirectory: true),
+            rootValidator: { ContainerStore.isApplicationContainerPath($0.path) },
+            requiredExtensionIdentifiers: requiredExtensionIdentifiers
+        )
     }
 
     static func install(
@@ -220,7 +162,9 @@ enum WallpaperDeviceAccessService {
         guard currentReport.canInstall else {
             throw WallpaperLabError.accessDenied
         }
-        guard let path = containerPath() else {
+        guard let path = ContainerStore.resolveAppContainerPath(
+            bundleID: "com.apple.PosterBoard"
+        ) else {
             throw WallpaperLabError.accessDenied
         }
         let containerURL = URL(fileURLWithPath: path, isDirectory: true)
@@ -317,20 +261,14 @@ enum WallpaperPackageStore {
                 extractedName,
                 isDirectory: true
             )
-            log("wallpaper: extracting \(sourceURL.lastPathComponent) bytes=\(size)")
             _ = try SecureZIPArchive.extract(
                 archiveURL: archiveURL,
                 destinationURL: extractedURL,
                 fileManager: fileManager
             )
-            log("wallpaper: extracted \(sourceURL.lastPathComponent)")
-            let inspected = try TendiesPackageInspector.inspectExtractedPackage(
+            _ = try TendiesPackageInspector.inspectExtractedPackage(
                 at: extractedURL,
                 fileManager: fileManager
-            )
-            log(
-                "wallpaper: inspected \(sourceURL.lastPathComponent) " +
-                    "descriptors=\(inspected.descriptors.count)"
             )
             let metadata = PackageMetadata(
                 id: id,

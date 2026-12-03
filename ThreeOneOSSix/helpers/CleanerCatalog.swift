@@ -63,33 +63,26 @@ enum CleanerCatalog {
         shouldIncludeBundleID: (String) -> Bool,
         activateContainer: (CleanerResolvedApplication) -> String?,
         isValidContainerPath: (String) -> Bool,
-        usageForContainer: (String) -> LimitedCleanerUsage?,
-        onApplication: ((String) -> Void)? = nil,
-        onRecord: ((CleanerCatalogRecord) -> Void)? = nil
+        usageForContainer: (String) -> LimitedCleanerUsage?
     ) -> [CleanerCatalogRecord] {
         var records: [CleanerCatalogRecord] = []
         for application in applications {
             let bundleID = application.bundleID
-            defer { onApplication?(bundleID) }
-            // Do not mark an app as scanned until its container was actually
-            // resolved and measured; otherwise a failed MCM/LS pass hides the
-            // filesystem fallback for the same bundle id.
             guard shouldIncludeBundleID(bundleID),
-                  !scannedBundleIDs.contains(bundleID),
+                  scannedBundleIDs.insert(bundleID).inserted,
                   let containerPath = activateContainer(application),
                   isValidContainerPath(containerPath),
                   let usage = usageForContainer(containerPath),
                   usage.totalBytes > 0 else {
                 continue
             }
-            scannedBundleIDs.insert(bundleID)
-            let record = CleanerCatalogRecord(
-                application: application,
-                containerPath: containerPath,
-                usage: usage
+            records.append(
+                CleanerCatalogRecord(
+                    application: application,
+                    containerPath: containerPath,
+                    usage: usage
+                )
             )
-            records.append(record)
-            onRecord?(record)
         }
         return records
     }
