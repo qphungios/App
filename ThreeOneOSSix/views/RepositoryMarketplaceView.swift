@@ -289,7 +289,7 @@ struct LegacyRepositorySourcesView: View {
         HStack(alignment: .top, spacing: 12) {
             RepositorySourceIcon(
                 repository: store.repository(for: source.id),
-                fallbackText: source.manifestURL.host ?? "3106"
+                fallbackText: source.manifestURL.host ?? "3105"
             )
             VStack(alignment: .leading, spacing: 3) {
                 Text(
@@ -749,9 +749,6 @@ struct RepositoryPackageDetailView: View {
     private var installButtonTitleKey: String {
         if isInstalled {
             return "repository.update_package"
-        }
-        if record.package.kind == .ipa {
-            return "repository.get_package"
         }
         return record.package.kind == .wallpaper
             ? "repository.download_package"

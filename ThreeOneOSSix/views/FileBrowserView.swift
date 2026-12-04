@@ -3,22 +3,6 @@ import UIKit
 import UniformTypeIdentifiers
 import QuickLook
 
-private enum FileViewerRequest: Identifiable {
-    case sqlite(String)
-    case hex(String, Bool)
-    case plist(String)
-    case info(String)
-
-    var id: String {
-        switch self {
-        case .sqlite(let path): return "sqlite:\(path)"
-        case .hex(let path, _): return "hex:\(path)"
-        case .plist(let path): return "plist:\(path)"
-        case .info(let path): return "info:\(path)"
-        }
-    }
-}
-
 struct FileBrowserView: View {
     @Environment(\.appLanguage) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -29,7 +13,6 @@ struct FileBrowserView: View {
     let title: String
     let bundleID: String?
     let isRoot: Bool
-    let readOnly: Bool
     private let filesTabSession: Binding<FilesTabSession>?
     @State private var currentPath: String
     @State private var entries: [FileEntry] = []
@@ -51,11 +34,7 @@ struct FileBrowserView: View {
     @State private var selectedEntryIDs = Set<String>()
     @State private var transferSession: FileTransferSession?
     @State private var transferConflict: FileTransferConflict?
-    @State private var transferFailedMessage: String?
-    @State private var grantBannerDismissed = false
     @State private var deleteTargets: [FileEntry] = []
-    @State private var viewerRequest: FileViewerRequest?
-    @ObservedObject private var favoritesStore = FileFavoritesStore.shared
     @AppStorage(FileBrowserSortOrder.storageKey)
     private var sortOrderRaw = FileBrowserSortOrder.nameAscending.rawValue
 
@@ -93,14 +72,12 @@ struct FileBrowserView: View {
         containerPath: String,
         title: String,
         bundleID: String? = nil,
-        readOnly: Bool = false,
         filesTabSession: Binding<FilesTabSession>? = nil
     ) {
         self.containerPath = containerPath
         self.title = title
         self.bundleID = bundleID
         self.isRoot = true
-        self.readOnly = readOnly
         self.filesTabSession = filesTabSession
         _currentPath = State(initialValue: containerPath)
     }
@@ -154,7 +131,6 @@ struct FileBrowserView: View {
                 startPath: destination.startPath,
                 title: destination.title,
                 bundleID: destination.bundleID,
-                readOnly: destination.readOnly,
                 filesTabSession: filesTabSession
             )
         }
@@ -167,23 +143,20 @@ struct FileBrowserView: View {
             ToolbarItem(placement: .navigationBarTrailing) {
                 sortMenu
             }
-            if !readOnly {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(isSelecting
-                           ? language.text("common.cancel")
-                           : language.text("browser.select")) {
-                        toggleSelectionMode()
-                    }
-                    .disabled(activityText != nil || importSession != nil)
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button(isSelecting
+                       ? language.text("common.cancel")
+                       : language.text("browser.select")) {
+                    toggleSelectionMode()
                 }
+                .disabled(activityText != nil || importSession != nil)
             }
-            if !readOnly {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    if isSelecting {
-                        Button(selectionActionTitle, action: toggleAllSelection)
-                            .disabled(entries.isEmpty)
-                    } else {
-                        Menu {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                if isSelecting {
+                    Button(selectionActionTitle, action: toggleAllSelection)
+                        .disabled(entries.isEmpty)
+                } else {
+                    Menu {
                         if let payload = fileOperationCoordinator.payload {
                             Button {
                                 beginPaste(payload)
@@ -226,10 +199,9 @@ struct FileBrowserView: View {
                     .accessibilityLabel(language.text("browser.add"))
                 }
             }
-            }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !readOnly, isSelecting {
+            if isSelecting {
                 FileSelectionActionBar(
                     selectedCount: selectedEntryIDs.count,
                     language: language,
@@ -239,7 +211,7 @@ struct FileBrowserView: View {
                     onDelete: prepareBulkDelete
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else if !readOnly, let payload = fileOperationCoordinator.payload {
+            } else if let payload = fileOperationCoordinator.payload {
                 FilePasteBar(
                     itemCount: payload.itemCount,
                     mode: payload.mode,
@@ -287,38 +259,6 @@ struct FileBrowserView: View {
                 }
             )
             .ignoresSafeArea()
-        }
-        .sheet(item: $viewerRequest) { request in
-            NavigationStack {
-                switch request {
-                case .sqlite(let path):
-                    SQLiteViewerView(path: path)
-                case .hex(let path, let readOnly):
-                    HexViewerView(path: path, readOnly: readOnly)
-                case .plist(let path):
-                    PlistEditorView(path: path)
-                case .info(let path):
-                    FileInfoView(path: path)
-                }
-            }
-            .environment(\.appLanguage, language)
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            // Grant-chain diagnostics banner (spec F-01): shows the last
-            // failed traversal grant or the latest attributed transfer
-            // failure, without blocking the list (MCM activation may still
-            // have served it). Dismissable; re-appears on the next failure
-            // and hides itself once a later grant succeeds (the condition
-            // reads the live diagnostic ring, so success clears it).
-            if !grantBannerDismissed,
-               transferFailedMessage != nil
-                   || SandboxDiagnostics.lastGrant.map({ $0.code < 0 }) == true {
-                GrantDiagnosticsBanner(
-                    message: transferFailedMessage,
-                    language: language,
-                    onDismiss: { grantBannerDismissed = true }
-                )
-            }
         }
         .overlay {
             ZStack {
@@ -468,22 +408,12 @@ struct FileBrowserView: View {
                     containerPath: containerPath,
                     startPath: entry.path,
                     title: entry.name,
-                    bundleID: bundleID,
-                    readOnly: readOnly
+                    bundleID: bundleID
                 )
             ) {
                 FileEntryRow(entry: entry, language: language, selectionState: nil)
             }
             .contextMenu { fileActions(for: entry) }
-            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                if !readOnly {
-                    Button(role: .destructive) {
-                        deleteSingle(entry)
-                    } label: {
-                        Label(language.text("browser.delete"), systemImage: "trash")
-                    }
-                }
-            }
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 12))
         } else {
             NavigationLink {
@@ -492,15 +422,6 @@ struct FileBrowserView: View {
                 FileEntryRow(entry: entry, language: language, selectionState: nil)
             }
             .contextMenu { fileActions(for: entry) }
-            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                if !readOnly {
-                    Button(role: .destructive) {
-                        deleteSingle(entry)
-                    } label: {
-                        Label(language.text("browser.delete"), systemImage: "trash")
-                    }
-                }
-            }
             .accessibilityHint(language.text("browser.file_actions_hint"))
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 12))
         }
@@ -516,117 +437,64 @@ struct FileBrowserView: View {
             }
             Divider()
         }
-        if entry.isDirectory {
-            let isFavorite = favoritesStore.contains(path: entry.path)
-            Button {
-                if isFavorite {
-                    favoritesStore.remove(path: entry.path)
-                } else {
-                    favoritesStore.add(path: entry.path, name: entry.name)
-                }
-            } label: {
-                Label(
-                    language.text(isFavorite ? "browser.favorite_remove" : "browser.favorite_add"),
-                    systemImage: isFavorite ? "star.slash" : "star"
-                )
-            }
-            Divider()
+        Button {
+            selectedEntryIDs = [entry.id]
+            isSelecting = true
+        } label: {
+            Label(language.text("browser.select"), systemImage: "checkmark.circle")
+        }
+        Button {
+            prepareTransfer([entry], mode: .copy)
+        } label: {
+            Label(language.text("browser.copy"), systemImage: "doc.on.doc")
+        }
+        Button {
+            prepareTransfer([entry], mode: .move)
+        } label: {
+            Label(language.text("browser.move"), systemImage: "folder")
         }
         ShareLink(item: URL(fileURLWithPath: entry.path)) {
             Label(language.text("browser.share"), systemImage: "square.and.arrow.up")
         }
-        if !entry.isDirectory {
-            let fileExtension = (entry.name as NSString).pathExtension.lowercased()
-            if fileExtension == "plist" {
-                Button {
-                    viewerRequest = .plist(entry.path)
-                } label: {
-                    Label(language.text("browser.plist_edit"), systemImage: "list.bullet.rectangle")
-                }
-            }
-            if ["sqlite", "db", "sqlite3"].contains(fileExtension) {
-                Button {
-                    viewerRequest = .sqlite(entry.path)
-                } label: {
-                    Label(language.text("browser.sqlite_view"), systemImage: "tablecells")
-                }
-            }
+        Divider()
+        if bundleID != nil {
             Button {
-                viewerRequest = .hex(entry.path, readOnly)
-            } label: {
-                Label(language.text("browser.hex_view"), systemImage: "number.square")
-            }
-            Button {
-                viewerRequest = .info(entry.path)
-            } label: {
-                Label(language.text("browser.file_info"), systemImage: "info.circle")
-            }
-            Button {
-                createManualBackup(for: entry)
+                requestPatchCreation(for: entry)
             } label: {
                 Label(
-                    language.text("backup.create_manual"),
-                    systemImage: "externaldrive.badge.plus"
+                    language.text("browser.create_patch"),
+                    systemImage: entry.isDirectory ? "folder.badge.plus" : "shippingbox"
                 )
             }
         }
-        if !readOnly {
+        if !entry.isDirectory, entry.name.lowercased().hasSuffix(".zip") {
             Button {
-                selectedEntryIDs = [entry.id]
-                isSelecting = true
+                extractArchive(entry)
             } label: {
-                Label(language.text("browser.select"), systemImage: "checkmark.circle")
+                Label(language.text("browser.extract_zip"), systemImage: "archivebox")
             }
+        }
+        Divider()
+        if !entry.isDirectory {
             Button {
-                prepareTransfer([entry], mode: .copy)
+                requestReplacement(for: entry)
             } label: {
-                Label(language.text("browser.copy"), systemImage: "doc.on.doc")
+                Label(
+                    language.text("browser.replace"),
+                    systemImage: "arrow.triangle.2.circlepath"
+                )
             }
-            Button {
-                prepareTransfer([entry], mode: .move)
-            } label: {
-                Label(language.text("browser.move"), systemImage: "folder")
-            }
-            Divider()
-            if bundleID != nil {
-                Button {
-                    requestPatchCreation(for: entry)
-                } label: {
-                    Label(
-                        language.text("browser.create_patch"),
-                        systemImage: entry.isDirectory ? "folder.badge.plus" : "shippingbox"
-                    )
-                }
-            }
-            if !entry.isDirectory, entry.name.lowercased().hasSuffix(".zip") {
-                Button {
-                    extractArchive(entry)
-                } label: {
-                    Label(language.text("browser.extract_zip"), systemImage: "archivebox")
-                }
-            }
-            Divider()
-            if !entry.isDirectory {
-                Button {
-                    requestReplacement(for: entry)
-                } label: {
-                    Label(
-                        language.text("browser.replace"),
-                        systemImage: "arrow.triangle.2.circlepath"
-                    )
-                }
-            }
-            Button {
-                presentNamePrompt(.rename(entry))
-            } label: {
-                Label(language.text("browser.rename"), systemImage: "pencil")
-            }
-            Divider()
-            Button(role: .destructive) {
-                deleteTargets = [entry]
-            } label: {
-                Label(language.text("browser.delete"), systemImage: "trash")
-            }
+        }
+        Button {
+            presentNamePrompt(.rename(entry))
+        } label: {
+            Label(language.text("browser.rename"), systemImage: "pencil")
+        }
+        Divider()
+        Button(role: .destructive) {
+            deleteTargets = [entry]
+        } label: {
+            Label(language.text("browser.delete"), systemImage: "trash")
         }
     }
 
@@ -639,49 +507,11 @@ struct FileBrowserView: View {
                     containerPath: containerPath,
                     startPath: entry.path,
                     title: entry.name,
-                    bundleID: bundleID,
-                    readOnly: readOnly
+                    bundleID: bundleID
                 )
             ]
         )
         filesTabSession.wrappedValue = updatedSession
-    }
-
-    private func createManualBackup(for entry: FileEntry) {
-        let url = URL(fileURLWithPath: entry.path)
-        activityText = language.text("backup.creating")
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let record = try BackupCenter.shared.manualBackup(
-                    target: url,
-                    feature: .file,
-                    label: entry.name,
-                    containerPath: containerPath.isEmpty ? nil : containerPath,
-                    bundleID: bundleID
-                )
-                let size = ByteCountFormatter.string(
-                    fromByteCount: record.byteCount,
-                    countStyle: .file
-                )
-                log("filebrowser: manual backup created path=\(entry.path)")
-                DispatchQueue.main.async {
-                    activityText = nil
-                    operationNotice = FileReplacementNotice(
-                        title: language.text("backup.created_title"),
-                        message: language.text("backup.created_message", record.fileName, size)
-                    )
-                }
-            } catch {
-                log("filebrowser: manual backup failed path=\(entry.path) error=\(error.localizedDescription)")
-                DispatchQueue.main.async {
-                    activityText = nil
-                    operationNotice = FileReplacementNotice(
-                        title: language.text("backup.error_title"),
-                        message: error.localizedDescription
-                    )
-                }
-            }
-        }
     }
 
     private var fileEmptyView: some View {
@@ -914,11 +744,6 @@ struct FileBrowserView: View {
         deleteTargets = items
     }
 
-    private func deleteSingle(_ entry: FileEntry) {
-        selectedEntryIDs = [entry.id]
-        prepareBulkDelete()
-    }
-
     private func beginPaste(_ payload: FileOperationPayload) {
         guard transferSession == nil, activityText == nil else { return }
         transferSession = FileTransferSession(
@@ -1027,18 +852,6 @@ struct FileBrowserView: View {
                                 sourceURL.lastPathComponent
                             )
                         )
-                    } else if let failure = error as? GrantFailure {
-                        // Attribution from the retry layer (spec F-01): show
-                        // the structured cause instead of a bare failure count.
-                        transferFailedMessage = "\(language.text(failure.errorDescription ?? "")) — \(failure.diagnosticSummary)"
-                        grantBannerDismissed = false
-                        recordTransferFailure()
-                    } else if GrantRetry.isPermissionDenied(error) {
-                        // A permission denial that never reached the retry
-                        // layer (pre-hardening paths): still attribute it.
-                        transferFailedMessage = "\(language.text("sandbox.error.write_denied")) — errno \(GrantRetry.errno(of: error))"
-                        grantBannerDismissed = false
-                        recordTransferFailure()
                     } else {
                         recordTransferFailure()
                     }
@@ -1361,10 +1174,6 @@ struct FileBrowserView: View {
         hasGranted = true
         isLoadingEntries = true
         let path = currentPath
-        // A tab can open directly at a favorited subdirectory with no root
-        // browser beneath it. Grant the container root, not just `path`, so
-        // the first listing is not empty.
-        let grantPath = containerPath.isEmpty ? path : containerPath
         let targetBundleID = bundleID
         DispatchQueue.global(qos: .userInitiated).async {
             if shouldGrant {
@@ -1377,18 +1186,8 @@ struct FileBrowserView: View {
                     log("filebrowser: MCM activate \(targetBundleID) -> \(handle), detail=\(detail)")
                 }
                 if handle < 0 {
-                    handle = ContainerStore.grantContainerAccess(grantPath)
-                    log("filebrowser: traversal grant container=\(grantPath) start=\(path) -> \(handle)")
-                    // Surface the failure on the diagnostics banner (spec
-                    // F-01); the record itself is already in the ring via
-                    // SandboxAccess.grant. Banner state lives on the main
-                    // thread, so hop before touching @State. A stale
-                    // attributed message is dropped so the banner shows the
-                    // current grant failure's detail.
-                    DispatchQueue.main.async {
-                        transferFailedMessage = nil
-                        grantBannerDismissed = false
-                    }
+                    handle = ContainerStore.grantContainerAccess(path)
+                    log("filebrowser: traversal grant \(path) -> \(handle)")
                 }
             }
             let loadedEntries = ContainerStore.listFiles(at: path)
@@ -1774,68 +1573,6 @@ private struct FileReplacementNotice: Identifiable {
     let message: String
 }
 
-/// Inline diagnostics banner for the grant chain (spec F-01). Shows the
-/// attributed transfer-failure message when present; otherwise summarizes
-/// the most recent failed traversal grant. Red styling mirrors
-/// BackendNoticeBanner so failure surfaces read consistently.
-private struct GrantDiagnosticsBanner: View {
-    let message: String?
-    let language: AppLanguage
-    let onDismiss: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(
-                language.text("sandbox.banner.title"),
-                systemImage: "exclamationmark.triangle.fill"
-            )
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.red)
-            Text(detailText)
-                .font(.footnote)
-                .foregroundStyle(.red.opacity(0.85))
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-            HStack {
-                Button(language.text("sandbox.banner.copy"), action: copyDiagnostics)
-                    .font(.footnote.weight(.medium))
-                Button(language.text("common.done"), action: onDismiss)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.borderless)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.red.opacity(0.10))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.red.opacity(0.35), lineWidth: 0.8)
-        )
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var detailText: String {
-        if let message { return message }
-        guard let last = SandboxDiagnostics.lastGrant, last.code < 0 else {
-            return language.text("sandbox.banner.generic")
-        }
-        return "\(language.text(GrantRetry.failureKey(for: last.code))) — grant=\(last.code) path=\(last.path)"
-    }
-
-    private func copyDiagnostics() {
-        UIPasteboard.general.string = SandboxDiagnostics.exportText(
-            probeResult: nil,
-            lsLayoutHit: SandboxDiagnosticsView.lsLayoutSummary()
-        )
-    }
-}
-
 private enum FileNamePromptAction {
     case createFile
     case createFolder
@@ -1945,14 +1682,12 @@ extension FileBrowserView {
         startPath: String,
         title: String,
         bundleID: String?,
-        readOnly: Bool = false,
         filesTabSession: Binding<FilesTabSession>? = nil
     ) {
         self.containerPath = containerPath
         self.title = title
         self.bundleID = bundleID
         self.isRoot = false
-        self.readOnly = readOnly
         self.filesTabSession = filesTabSession
         _currentPath = State(initialValue: startPath)
     }
@@ -1964,7 +1699,6 @@ struct FileQuickLookView: View {
     @State private var previewURL: URL?
     @State private var previewDirectory: URL?
     @State private var previewFailed = false
-    @State private var previewFailedMessage: String?
 
     var body: some View {
         Group {
@@ -1976,8 +1710,7 @@ struct FileQuickLookView: View {
                     Image(systemName: "doc.questionmark")
                         .font(.system(size: AppTheme.emptyIconSize, weight: .light))
                         .foregroundStyle(.secondary)
-                    Text(language.text(previewFailedMessage ?? "browser.preview_error"))
-
+                    Text(language.text("browser.preview_error"))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -2015,12 +1748,7 @@ struct FileQuickLookView: View {
             case .success(let prepared):
                 previewURL = prepared.fileURL
                 previewDirectory = prepared.directoryURL
-            case .failure(let error):
-                // Too-large gets its own copy; a generic error reads as
-                // "the file is broken" when it is really "too big to copy".
-                previewFailedMessage = error is FilePreviewTooLargeError
-                    ? "preview.too_large"
-                    : nil
+            case .failure:
                 previewFailed = true
             }
         }
@@ -2040,33 +1768,19 @@ private struct PreparedFilePreview {
     let directoryURL: URL
 }
 
-/// Thrown when a file exceeds the QuickLook copy cap; the view maps it to
-/// a dedicated "too large" message instead of a generic preview error.
-private struct FilePreviewTooLargeError: Error {}
-
 private enum FilePreviewService {
-    /// Oversized files used to copyItem in full before QuickLook appeared —
-    /// a 1-2 GB video meant 10-30 s of an uncancellable "Loading…". The copy
-    /// is now chunked with a hard cap; the caller surfaces a choice instead
-    /// of a fake hang.
-    static let previewCopyMaxBytes: Int64 = 200 * 1024 * 1024
-
     static func makePreviewCopy(of sourceURL: URL) throws -> PreparedFilePreview {
         let values = try sourceURL.resourceValues(
-            forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
+            forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
         )
         guard values.isRegularFile == true,
               values.isDirectory != true,
               values.isSymbolicLink != true else {
             throw FileManagerOperationError.sourceMissing
         }
-        let size = Int64(max(0, values.fileSize ?? 0))
-        if size > previewCopyMaxBytes {
-            throw FilePreviewTooLargeError()
-        }
 
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("3106-Preview", isDirectory: true)
+            .appendingPathComponent("3105-Preview", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         let destination = directory.appendingPathComponent(sourceURL.lastPathComponent)
         do {
@@ -2074,20 +1788,7 @@ private enum FilePreviewService {
                 at: directory,
                 withIntermediateDirectories: true
             )
-            // Chunked copy with a size ceiling: copyItem had no bound.
-            let source = try FileHandle(forReadingFrom: sourceURL)
-            defer { try? source.close() }
-            FileManager.default.createFile(atPath: destination.path, contents: nil)
-            let output = try FileHandle(forWritingTo: destination)
-            defer { try? output.close() }
-            let chunkSize = 1 << 16
-            var remaining = size
-            while remaining > 0 {
-                let chunk = try source.read(upToCount: min(chunkSize, Int(remaining))) ?? Data()
-                guard !chunk.isEmpty else { break }
-                try output.write(contentsOf: chunk)
-                remaining -= Int64(chunk.count)
-            }
+            try FileManager.default.copyItem(at: sourceURL, to: destination)
             return PreparedFilePreview(fileURL: destination, directoryURL: directory)
         } catch {
             try? FileManager.default.removeItem(at: directory)

@@ -6,7 +6,6 @@ struct CleanerView: View {
     @State private var records: [CleanerAppRecord] = []
     @State private var selectedBundleIDs = Set<String>()
     @State private var searchText = ""
-    @EnvironmentObject private var scanCoordinator: ScanCoordinator
     @State private var sortOrder: CleanerSortOrder = .largestFirst
     @State private var isScanning = false
     @State private var isCleaning = false
@@ -14,16 +13,6 @@ struct CleanerView: View {
     @State private var hasLoaded = false
     @State private var scanID = UUID()
     @State private var activeAlert: CleanerAlert?
-    @State private var crashSummary: CrashLogSummary?
-    @State private var isCrashBusy = false
-    @State private var cleanerHistory: [CleanerHistoryEntry] = []
-    @State private var cleaningProgressText = ""
-    let confirmationGate = CleanerSafetyPolicy.ConfirmationGate()
-    let onOpenSettings: () -> Void
-
-    init(onOpenSettings: @escaping () -> Void = {}) {
-        self.onOpenSettings = onOpenSettings
-    }
 
     private var filteredRecords: [CleanerAppRecord] {
         let matchingRecords: [CleanerAppRecord]
@@ -52,12 +41,11 @@ struct CleanerView: View {
     }
 
     private var visibleBundleIDs: [String] {
-        filteredRecords.filter(\.isIdentified).map(\.id)
+        filteredRecords.map(\.id)
     }
 
     private var areAllVisibleRecordsSelected: Bool {
-        !visibleBundleIDs.isEmpty
-            && visibleBundleIDs.allSatisfy { selectedBundleIDs.contains($0) }
+        !visibleBundleIDs.isEmpty && visibleBundleIDs.allSatisfy(selectedBundleIDs.contains)
     }
 
     private var totalAvailableBytes: Int64 {
@@ -95,10 +83,6 @@ struct CleanerView: View {
                 guard !hasLoaded else { return }
                 hasLoaded = true
                 reload()
-                loadCrashLogs()
-                // History is a small plist; load once per tab entry, not on
-                // every struct init (search typing re-inits the view).
-                cleanerHistory = CleanerHistory.loadEntries()
             }
         }
     }
@@ -106,74 +90,12 @@ struct CleanerView: View {
     @ViewBuilder
     private var cleanerList: some View {
         if records.isEmpty {
-            List {
-                crashLogSection
-                if isScanning {
-                    loadingSection
-                } else {
-                    emptySection
-                }
-            }
+            List { emptySection }
         } else {
             List {
                 summarySection
-                crashLogSection
                 applicationsSection
-                if isScanning {
-                    loadingSection
-                }
             }
-        }
-    }
-
-    private var crashLogSection: some View {
-        Section {
-            if let crashSummary {
-                LabeledContent(language.text("cleaner.crash.title")) {
-                    Text(language.text(
-                        "cleaner.crash.summary",
-                        Int64(crashSummary.fileCount),
-                        sizeText(crashSummary.bytes)
-                    ))
-                    .monospacedDigit()
-                }
-                Button(role: .destructive) {
-                    activeAlert = .crashConfirmation
-                } label: {
-                    Label(language.text("cleaner.crash.clean"), systemImage: "trash")
-                }
-                .disabled(crashSummary.fileCount == 0 || isCrashBusy)
-            } else {
-                HStack {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(language.text("cleaner.crash.loading"))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        } header: {
-            Label(language.text("cleaner.crash.section"), systemImage: "exclamationmark.triangle")
-        } footer: {
-            Text(language.text("cleaner.crash.footer"))
-        }
-    }
-
-    private var loadingSection: some View {
-        Section {
-            HStack(spacing: 10) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(language.text(
-                    "cleaner.loading_count",
-                    Int64(scannedAppCount),
-                    Int64(records.count)
-                ))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                Spacer()
-            }
-            .padding(.vertical, 4)
         }
     }
 
@@ -187,23 +109,12 @@ struct CleanerView: View {
                 Text(language.text("cleaner.selected_summary", Int64(selectedBundleIDs.count), sizeText(selectedBytes)))
                     .monospacedDigit()
             }
-            if totalFreedBytes > 0 {
-                LabeledContent(language.text("cleaner.history_total")) {
-                    Text(sizeText(totalFreedBytes))
-                        .monospacedDigit()
-                        .foregroundStyle(AppTheme.accent)
-                }
-            }
             cleanAction
         } header: {
             Label(language.text("cleaner.limited_mode"), systemImage: "checkmark.shield")
         } footer: {
             Text(language.text("cleaner.scope_footer"))
         }
-    }
-
-    private var totalFreedBytes: Int64 {
-        CleanerHistory.totalFreedBytes(in: cleanerHistory)
     }
 
     private var applicationsSection: some View {
@@ -248,12 +159,7 @@ struct CleanerView: View {
             .textCase(nil)
         } footer: {
             if !records.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(language.text("cleaner.apps_footer"))
-                    if records.contains(where: { !$0.isIdentified }) {
-                        Text(language.text("cleaner.unidentified_footer"))
-                    }
-                }
+                Text(language.text("cleaner.apps_footer"))
             }
         }
     }
@@ -280,15 +186,9 @@ struct CleanerView: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
 
-            Image(systemName: record.isIdentified
-                  ? (selectedBundleIDs.contains(record.id) ? "checkmark.circle.fill" : "circle")
-                  : "lock.circle")
+            Image(systemName: selectedBundleIDs.contains(record.id) ? "checkmark.circle.fill" : "circle")
                 .font(.system(size: AppTheme.selectionIconSize, weight: .medium))
-                .foregroundStyle(
-                    record.isIdentified && selectedBundleIDs.contains(record.id)
-                        ? AppTheme.accent
-                        : Color.secondary
-                )
+                .foregroundStyle(selectedBundleIDs.contains(record.id) ? AppTheme.accent : Color.secondary)
                 .accessibilityHidden(true)
         }
         .contentShape(Rectangle())
@@ -310,23 +210,12 @@ struct CleanerView: View {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 sortMenu
                 refreshButton
-                settingsButton
             }
         } else {
             ToolbarItem(placement: .navigationBarLeading) {
                 refreshButton
             }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                settingsButton
-            }
         }
-    }
-
-    private var settingsButton: some View {
-        Button { onOpenSettings() } label: {
-            Image(systemName: "gearshape")
-        }
-        .accessibilityLabel(language.text("settings.title"))
     }
 
     private var selectionMenu: some View {
@@ -382,7 +271,7 @@ struct CleanerView: View {
     }
 
     private var refreshButton: some View {
-        Button { reload(refreshLaunchServices: true) } label: {
+        Button { reload() } label: {
             if isScanning {
                 ProgressView()
             } else {
@@ -406,14 +295,10 @@ struct CleanerView: View {
                 }
                 Text(
                     isCleaning
-                        ? (cleaningProgressText.isEmpty
-                            ? language.text("cleaner.cleaning")
-                            : cleaningProgressText)
+                        ? language.text("cleaner.cleaning")
                         : language.text("cleaner.clean_button", sizeText(selectedBytes))
                 )
                 .fontWeight(.semibold)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
         }
@@ -441,7 +326,7 @@ struct CleanerView: View {
                     Text(language.text("cleaner.empty_message"))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    Button(language.text("cleaner.scan_again")) { reload(refreshLaunchServices: true) }
+                    Button(language.text("cleaner.scan_again")) { reload() }
                         .buttonStyle(.bordered)
                         .controlSize(.large)
                 }
@@ -465,22 +350,9 @@ struct CleanerView: View {
                     )
                 ),
                 primaryButton: .destructive(Text(language.text("cleaner.confirm_action"))) {
-                    // Three-stage gate (WQManager parity): the alert tap only
-                    // acknowledges the scope; the actual run must still pass
-                    // authorize() bound to the same operation id.
-                    let operationID = UUID().uuidString
-                    guard confirmationGate.begin(operationID: operationID),
-                          confirmationGate.acknowledgeScope(operationID: operationID),
-                          confirmationGate.authorize(operationID: operationID) else {
-                        confirmationGate.cancel()
-                        return
-                    }
-                    defer { confirmationGate.finish(operationID: operationID) }
                     cleanSelectedApps()
                 },
-                secondaryButton: .cancel(Text(language.text("common.cancel"))) {
-                    confirmationGate.cancel()
-                }
+                secondaryButton: .cancel(Text(language.text("common.cancel")))
             )
         case .result(let message):
             return Alert(
@@ -488,55 +360,10 @@ struct CleanerView: View {
                 message: Text(message),
                 dismissButton: .default(Text(language.text("common.done")))
             )
-        case .crashConfirmation:
-            return Alert(
-                title: Text(language.text("cleaner.crash.confirm_title")),
-                message: Text(language.text("cleaner.crash.confirm_message")),
-                primaryButton: .destructive(Text(language.text("cleaner.crash.clean"))) {
-                    cleanCrashLogs()
-                },
-                secondaryButton: .cancel(Text(language.text("common.cancel")))
-            )
-        case .crashResult(let message):
-            return Alert(
-                title: Text(language.text("cleaner.crash.result_title")),
-                message: Text(message),
-                dismissButton: .default(Text(language.text("common.done")))
-            )
-        }
-    }
-
-    private func loadCrashLogs() {
-        DispatchQueue.global(qos: .utility).async {
-            let summary = CrashLogCleaner.scan()
-            DispatchQueue.main.async {
-                crashSummary = summary
-            }
-        }
-    }
-
-    private func cleanCrashLogs() {
-        isCrashBusy = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = CrashLogCleaner.clean()
-            let summary = CrashLogCleaner.scan()
-            DispatchQueue.main.async {
-                isCrashBusy = false
-                crashSummary = summary
-                activeAlert = .crashResult(message: language.text(
-                    "cleaner.crash.result",
-                    Int64(result.removed),
-                    Int64(result.failed),
-                    sizeText(result.freedBytes)
-                ))
-            }
         }
     }
 
     private func toggleSelection(_ bundleID: String) {
-        guard ContainerPresentationPolicy.isIdentified(bundleID: bundleID) else {
-            return
-        }
         if selectedBundleIDs.contains(bundleID) {
             selectedBundleIDs.remove(bundleID)
         } else {
@@ -544,11 +371,8 @@ struct CleanerView: View {
         }
     }
 
-    private func reload(refreshLaunchServices: Bool = false) {
+    private func reload() {
         guard !isBusy else { return }
-        if refreshLaunchServices {
-            ContainerStore.refreshLaunchServicesSnapshot()
-        }
 #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--simulate-cleaner-empty") {
             records = []
@@ -621,21 +445,11 @@ struct CleanerView: View {
 
         DispatchQueue.global(qos: .userInitiated).async {
             var scannedBundleIDs = Set<String>()
-            var examinedBundleIDs = Set<String>()
             var discoveredRecords: [CleanerAppRecord] = []
             var processedCount = 0
-            var lastPublishAt = Date.distantPast
 
             func publish(force: Bool = false) {
-                // Publishing after every app floods the main queue when a
-                // device has hundreds of apps; switching tabs then freezes.
-                // Throttle to a few updates per second and flush at the end of
-                // each batch.
-                let now = Date()
-                guard force || now.timeIntervalSince(lastPublishAt) >= 0.25 else {
-                    return
-                }
-                lastPublishAt = now
+                guard force || processedCount.isMultiple(of: 8) else { return }
                 let snapshot = discoveredRecords.sorted {
                     $0.app.displayName.localizedCaseInsensitiveCompare($1.app.displayName) == .orderedAscending
                 }
@@ -662,122 +476,59 @@ struct CleanerView: View {
                         version: $0.version
                     )
                 }
-                _ = CleanerCatalog.scanNewApplications(
+                let newRecords = CleanerCatalog.scanNewApplications(
                     catalogApplications,
                     scannedBundleIDs: &scannedBundleIDs,
-                    // Unidentified containers are scanned too: they are real
-                    // app data and the user asked to see everything. They are
-                    // shown with a lock and cannot be selected for cleaning.
-                    shouldIncludeBundleID: { _ in true },
+                    shouldIncludeBundleID: {
+                        ContainerPresentationPolicy.shouldShow(bundleID: $0)
+                    },
                     activateContainer: { application in
-                        // Filesystem enumeration already knows the exact
-                        // container; do not throw it away when MCM/LS fail.
-                        if ContainerStore.isApplicationContainerPath(application.containerPath) {
-                            return application.containerPath
-                        }
-                        if let resolved = ContainerStore.resolveAppContainerPath(
-                            bundleID: application.bundleID
-                        ), ContainerStore.isApplicationContainerPath(resolved) {
-                            return resolved
-                        }
-                        return nil
+                    var activationError: NSString?
+                        return MCMActivateContainerPath(
+                        2,
+                            application.bundleID,
+                        false,
+                        &activationError
+                        )
                     },
                     isValidContainerPath: ContainerStore.isApplicationContainerPath,
                     usageForContainer: { containerPath in
-                        do {
-                            return try LimitedCleanerService.scan(
-                                containerURL: URL(fileURLWithPath: containerPath, isDirectory: true),
-                                rootValidator: { ContainerStore.isApplicationContainerPath($0.path) }
-                            )
-                        } catch {
-                            log("cleaner: scan failed \(containerPath) error=\(error)")
-                            return nil
-                        }
-                    },
-                    onApplication: { bundleID in
-                        guard examinedBundleIDs.insert(bundleID).inserted else { return }
-                        processedCount = examinedBundleIDs.count
-                        publish()
-                    },
-                    onRecord: { record in
-                        let original = metadata[record.bundleID]
-                        let resolvedApp = InstalledApp(
-                            bundleID: record.bundleID,
-                            name: record.application.name,
-                            containerPath: record.containerPath,
-                            version: record.application.version,
-                            icon: original?.icon
-                        )
-                        discoveredRecords.append(
-                            CleanerAppRecord(app: resolvedApp, usage: record.usage)
+                        try? LimitedCleanerService.scan(
+                            containerURL: URL(fileURLWithPath: containerPath, isDirectory: true),
+                            rootValidator: { ContainerStore.isApplicationContainerPath($0.path) }
                         )
                     }
                 )
-                publish(force: true)
-            }
-
-            let catalogApps = ContainerStore.installedAppsFromCatalog()
-            if !catalogApps.isEmpty {
-                log("cleaner: catalog fast path \(catalogApps.count) apps")
-                scanNewApps(catalogApps)
+                processedCount = scannedBundleIDs.count
+                for record in newRecords {
+                    let original = metadata[record.bundleID]
+                    let resolvedApp = InstalledApp(
+                        bundleID: record.bundleID,
+                        name: record.application.name,
+                        containerPath: record.containerPath,
+                        version: record.application.version,
+                        icon: original?.icon
+                    )
+                    discoveredRecords.append(
+                        CleanerAppRecord(app: resolvedApp, usage: record.usage)
+                    )
+                }
+                publish()
             }
 
             let apiApps = ContainerStore.installedAppsFromAPI()
-            let dynamicIdentifiers = catalogApps.isEmpty
-                ? ContainerStore.dynamicAppIdentifiers()
-                : []
-            let mcmApps = catalogApps.isEmpty
-                ? ContainerStore.installedAppsFromMCM(identifiers: dynamicIdentifiers)
-                : []
+            let dynamicIdentifiers = ContainerStore.dynamicAppIdentifiers()
+            let mcmApps = ContainerStore.installedAppsFromMCM(identifiers: dynamicIdentifiers)
             scanNewApps(apiApps + mcmApps)
 
-            let launchServicesIdentifiers: [String] = catalogApps.isEmpty
-                ? ContainerStore.launchServicesStoreIdentifiers()
-                : Array(Set(catalogApps.map(\.bundleID)))
-
-            // MCM/LS can be empty inside signing containers such as
-            // LiveContainer; enumerate the app-data root directly and resolve
-            // identities through the container index, exactly like App Data.
-            let knownAppsByBundleID = Dictionary(
-                (apiApps + mcmApps).map { ($0.bundleID, $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            let resolvedFilesystemApps: [InstalledApp]
-            if catalogApps.isEmpty {
-                let token = ScanToken()
-                DispatchQueue.main.async {
-                    scanCoordinator.begin(
-                        title: language.text("scan.title.cleaner"),
-                        message: language.text("scan.message.cleaner"),
-                        token: token
-                    )
-                }
-                resolvedFilesystemApps = ContainerStore.containersFromFilesystem(token: token) { done, total in
-                    DispatchQueue.main.async {
-                        scanCoordinator.update(done: done, total: total)
-                    }
-                }.map {
-                    ContainerStore.inferredApp(
-                        for: $0,
-                        knownAppsByBundleID: knownAppsByBundleID,
-                        launchServicesIdentifiers: Set(launchServicesIdentifiers)
-                    ) ?? $0
-                }
-                DispatchQueue.main.async {
-                    scanCoordinator.finish()
-                }
-            } else {
-                resolvedFilesystemApps = []
-            }
-            scanNewApps(resolvedFilesystemApps)
-
-            let candidates = catalogApps.isEmpty ? MHAIdentifierCatalog.identifiers(
+            let launchServicesIdentifiers = ContainerStore.launchServicesStoreIdentifiers()
+            let candidates = MHAIdentifierCatalog.identifiers(
                 dynamic: dynamicIdentifiers,
                 installed: apiApps.map(\.bundleID),
                 research: ContainerStore.researchAppIdentifiers,
                 custom: [],
                 launchServices: launchServicesIdentifiers
-            ) : []
+            )
             log("cleaner: resolving \(candidates.count) MHA-C2 bundle candidates")
             let mhaApps = ContainerStore.installedAppsFromMHACandidates(
                 identifiers: candidates
@@ -785,7 +536,6 @@ struct CleanerView: View {
                 scanNewApps(progressiveApps)
             }
             scanNewApps(mhaApps)
-            log("cleaner: scan finished apps=\(scannedBundleIDs.count) records=\(discoveredRecords.count)")
             publish(force: true)
 
             DispatchQueue.main.async {
@@ -804,7 +554,6 @@ struct CleanerView: View {
         let selectedRecords = records.filter { selectedBundleIDs.contains($0.id) }
         guard !selectedRecords.isEmpty else { return }
         isCleaning = true
-        cleaningProgressText = ""
 
         DispatchQueue.global(qos: .userInitiated).async {
             var updatedUsage: [String: LimitedCleanerUsage] = [:]
@@ -812,41 +561,15 @@ struct CleanerView: View {
             var removedItems = 0
             var failedItems = 0
             var unavailableApps = 0
-            let totalSelected = selectedRecords.count
-            var processedIndex = 0
-            var lastProgressPublish = Date.distantPast
 
             for record in selectedRecords {
-                processedIndex += 1
-                // Throttled per-app progress: the clean of many large apps
-                // takes minutes; a bare spinner read as "hung".
-                let now = Date()
-                if now.timeIntervalSince(lastProgressPublish) >= 0.5 {
-                    lastProgressPublish = now
-                    let progressText = language.text(
-                        "cleaner.progress",
-                        processedIndex, totalSelected,
-                        sizeText(freedBytes), record.app.displayName
-                    )
-                    DispatchQueue.main.async {
-                        cleaningProgressText = progressText
-                    }
-                }
-                // The scan already resolved the exact container. Re-resolving
-                // by bundle id fails whenever MCM is unavailable.
-                let containerPath: String
-                if ContainerStore.isApplicationContainerPath(record.app.containerPath) {
-                    containerPath = record.app.containerPath
-                } else if let resolved = ContainerStore.resolveAppContainerPath(
+                guard let containerPath = ContainerStore.resolveAppContainerPath(
                     bundleID: record.app.bundleID
-                ) {
-                    containerPath = resolved
-                } else {
+                ) else {
                     unavailableApps += 1
                     log("cleaner: bundle unavailable \(record.app.bundleID)")
                     continue
                 }
-                log("cleaner: cleaning \(record.app.bundleID) at \(containerPath)")
 
                 do {
                     let result = try LimitedCleanerService.clean(
@@ -874,26 +597,13 @@ struct CleanerView: View {
                 Int64(removedItems),
                 Int64(failedItems + unavailableApps)
             )
-            let cleanedCount = selectedRecords.count - unavailableApps
-            let historyEntry = CleanerHistoryEntry(
-                cleanedAppCount: max(0, cleanedCount),
-                failedItemCount: failedItems + unavailableApps,
-                freedBytes: freedBytes
-            )
             DispatchQueue.main.async {
                 records = records.compactMap { record in
                     guard let usage = updatedUsage[record.id] else { return record }
                     guard usage.totalBytes > 0 else { return nil }
                     return CleanerAppRecord(app: record.app, usage: usage)
                 }
-                cleaningProgressText = ""
                 selectedBundleIDs.removeAll()
-                cleanerHistory = CleanerHistory.record(historyEntry)
-                ActivityHistory.log(
-                    .clean,
-                    feature: "cleaner",
-                    "apps=\(historyEntry.cleanedAppCount) freed=\(historyEntry.totalFreedBytes)"
-                )
                 isCleaning = false
                 activeAlert = .result(message: resultMessage)
             }
@@ -910,23 +620,16 @@ private struct CleanerAppRecord: Identifiable {
     let usage: LimitedCleanerUsage
 
     var id: String { app.bundleID }
-    var isIdentified: Bool {
-        ContainerPresentationPolicy.isIdentified(bundleID: app.bundleID)
-    }
 }
 
 private enum CleanerAlert: Identifiable {
     case confirmation
     case result(message: String)
-    case crashConfirmation
-    case crashResult(message: String)
 
     var id: String {
         switch self {
         case .confirmation: return "confirmation"
-        case .crashConfirmation: return "crashConfirmation"
         case .result(let message): return "result-\(message)"
-        case .crashResult(let message): return "crashResult-\(message)"
         }
     }
 }

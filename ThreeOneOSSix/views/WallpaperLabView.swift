@@ -205,17 +205,6 @@ struct WallpaperLabView: View {
             .disabled(isBusy)
             .accessibilityLabel(language.text("wallpaper.import"))
         }
-        ToolbarItem(placement: .navigationBarTrailing) {
-            // G2: open the PosterBoard wallpaper gallery on demand (the
-            // install/reset flows already auto-open it).
-            Button {
-                _ = openApplicationForBundleID("com.apple.PosterBoard")
-            } label: {
-                Image(systemName: "paintpalette")
-            }
-            .disabled(isBusy)
-            .accessibilityLabel(language.text("wallpaper.open_gallery"))
-        }
         AppUtilityToolbar(
             language: language,
             onOpenSettings: onOpenSettings,
@@ -312,8 +301,7 @@ struct WallpaperLabView: View {
                     log("wallpaper: staged \(url.lastPathComponent)")
                 } catch {
                     failures.append("\(url.lastPathComponent): \(message(for: error))")
-                    let key = (error as? WallpaperLabError)?.localizationKey ?? "unknown"
-                    log("wallpaper: import rejected \(url.lastPathComponent) key=\(key) error=\(error)")
+                    log("wallpaper: import rejected \(url.lastPathComponent)")
                 }
             }
             DispatchQueue.main.async {
@@ -398,7 +386,7 @@ struct WallpaperLabView: View {
 #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--simulate-wallpaper-data") {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-                "3106-Simulated-PosterBoard",
+                "3105-Simulated-PosterBoard",
                 isDirectory: true
             )
             let descriptors = root.appendingPathComponent(
@@ -409,15 +397,14 @@ struct WallpaperLabView: View {
             try FileManager.default.createDirectory(at: descriptors, withIntermediateDirectories: true)
             return try WallpaperAccessProbe.probe(
                 containerURL: root,
-                rootValidator: { WallpaperLayoutScanner.sameDirectory($0, root) },
+                rootValidator: { $0.standardizedFileURL == root.standardizedFileURL },
                 requiredExtensionIdentifiers: requiredExtensionIdentifiers
             )
         }
 #endif
-        guard let path = WallpaperDeviceAccessService.containerPath() else {
-            log("wallpaper: PosterBoard container unavailable in view")
-            throw WallpaperLabError.accessDenied
-        }
+        guard let path = ContainerStore.resolveAppContainerPath(
+            bundleID: "com.apple.PosterBoard"
+        ) else { throw WallpaperLabError.accessDenied }
         return try WallpaperAccessProbe.probe(
             containerURL: URL(fileURLWithPath: path, isDirectory: true),
             rootValidator: { ContainerStore.isApplicationContainerPath($0.path) },

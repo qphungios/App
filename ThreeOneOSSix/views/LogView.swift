@@ -9,7 +9,7 @@ struct LogView: View {
 
     private var shareText: String {
         var lines: [String] = []
-        lines.append("3106 Log")
+        lines.append("3105 Log")
         lines.append("iOS \(AppInfo.osVersion) (\(AppInfo.osBuild)) — \(AppInfo.machineName)")
         lines.append("Generated: \(Date())")
         lines.append("")
@@ -81,14 +81,6 @@ struct LogView: View {
                         .disabled(appLog.entries.isEmpty)
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    NavigationLink {
-                        PaginatedTextView(text: shareText, titleKey: "logs.title")
-                    } label: {
-                        Image(systemName: "text.page")
-                    }
-                    .disabled(appLog.entries.isEmpty)
-                    .accessibilityLabel(language.text("logs.paginated"))
-
                     Button {
                         UIPasteboard.general.string = shareText
                         copied = true

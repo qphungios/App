@@ -3,11 +3,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 private enum PatchPackagePickerPolicy {
-    // Export uses the new .3106 extension; .3105 stays importable so existing
-    // patch repositories keep working.
-    static let packageType = UTType(filenameExtension: "3106")
-        ?? UTType(filenameExtension: "3105")
-        ?? .data
+    static let packageType = UTType(filenameExtension: "3105") ?? .data
     static let allowedContentTypes: [UTType] = [packageType, .data]
     static let copiesSelectedDocument = true
 }
@@ -160,14 +156,6 @@ struct PatchProjectsView: View {
             .navigationTitle(language.text("tab.installed"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    NavigationLink {
-                        AppBundlePatchBrowserView()
-                    } label: {
-                        Image(systemName: "shippingbox")
-                    }
-                    .accessibilityLabel("App Bundle Patch")
-                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Button {
@@ -666,7 +654,6 @@ extension View {
 
 private struct PatchProjectDetailView: View {
     @Environment(\.appLanguage) private var language
-    @EnvironmentObject private var licenseManager: LicenseManager
     @ObservedObject var store: PatchProjectStore
     let projectID: UUID
     @State private var showEditor = false
@@ -997,53 +984,37 @@ private struct PatchProjectDetailView: View {
         }
     }
 
-    
     private func apply() {
         guard let item, let baseProject = item.project else { return }
-
         isWorking = true
-
-        Task { @MainActor in
+        Task.detached(priority: .userInitiated) {
             do {
-                let project = try await Task.detached(priority: .userInitiated) {
-                    if item.summary.schemaVersion >= 2 && item.canInspectContents {
-                        return try PatchProjectLibrary.synchronizeWorkspace(item: item)
-                    }
-                    return baseProject
-                }.value
-
-                // Xác thực License với Worker trước khi ghi Patch.
-                _ = try await DevicePatchService.apply(
-                    project: project,
-                    licenseManager: licenseManager
-                )
-
-                store.reload()
-                isWorking = false
-                actionAlert = PatchStoreAlert(
-                    titleKey: "common.done",
-                    messageKey: "patch.applied_message"
-                )
-
+                let project = item.summary.schemaVersion >= 2 && item.canInspectContents
+                    ? try PatchProjectLibrary.synchronizeWorkspace(item: item)
+                    : baseProject
+                _ = try DevicePatchService.apply(project: project)
+                await MainActor.run {
+                    store.reload()
+                    isWorking = false
+                    actionAlert = PatchStoreAlert(titleKey: "common.done", messageKey: "patch.applied_message")
+                }
             } catch let error as PatchPackageError {
-                isWorking = false
-                actionAlert = PatchStoreAlert(
-                    titleKey: "common.failed",
-                    messageKey: privateErrorKey(for: error),
-                    messageArgument: privateErrorArgument(for: error)
-                )
-
+                await MainActor.run {
+                    isWorking = false
+                    actionAlert = PatchStoreAlert(
+                        titleKey: "common.failed",
+                        messageKey: privateErrorKey(for: error),
+                        messageArgument: privateErrorArgument(for: error)
+                    )
+                }
             } catch {
-                isWorking = false
-                actionAlert = PatchStoreAlert(
-                    titleKey: "common.failed",
-                    messageKey: "patch.error.apply"
-                )
-                log("patch: apply failed - \(error.localizedDescription)")
+                await MainActor.run {
+                    isWorking = false
+                    actionAlert = PatchStoreAlert(titleKey: "common.failed", messageKey: "patch.error.apply")
+                }
             }
         }
     }
-
 
     private func prepareExport() {
         guard let item else { return }

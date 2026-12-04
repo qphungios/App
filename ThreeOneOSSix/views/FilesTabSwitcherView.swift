@@ -4,65 +4,33 @@ struct FilesTabSwitcherView: View {
     @Environment(\.appLanguage) private var language
     @Environment(\.dismiss) private var dismiss
     @Binding var session: FilesTabSession
-    @ObservedObject private var favoritesStore = FileFavoritesStore.shared
     @State private var renameTargetID: UUID?
     @State private var renameText = ""
 
     var body: some View {
         NavigationStack {
             List {
-                // Official 3105 2.0 order: the Favorites section is part of
-                // the file tab page itself and comes first; the open tabs
-                // follow in their own section. There is no separate favorites
-                // screen.
-                if !favoritesStore.favorites.isEmpty {
-                    Section {
-                        ForEach(favoritesStore.favorites) { favorite in
-                            Button {
-                                session.openTab(navigationPath: [favorite.destination])
-                                dismiss()
-                            } label: {
-                                FileFavoriteRow(favorite: favorite)
-                            }
-                            .buttonStyle(.plain)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    favoritesStore.remove(path: favorite.path)
-                                } label: {
-                                    Label(
-                                        language.text("browser.favorite_remove"),
-                                        systemImage: "star.slash"
-                                    )
-                                }
-                            }
-                        }
-                    } header: {
-                        Text(language.text("browser.favorites"))
+                ForEach(session.tabs) { tab in
+                    Button {
+                        session.selectTab(tab.id)
+                        dismiss()
+                    } label: {
+                        tabRow(tab)
                     }
-                }
-                Section {
-                    ForEach(session.tabs) { tab in
-                        Button {
-                            session.selectTab(tab.id)
-                            dismiss()
+                    .buttonStyle(.plain)
+                    .contextMenu { tabActions(tab) }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(role: .destructive) {
+                            session.closeTab(tab.id)
                         } label: {
-                            tabRow(tab)
+                            Label(language.text("browser.close_tab"), systemImage: "xmark")
                         }
-                        .buttonStyle(.plain)
-                        .contextMenu { tabActions(tab) }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                session.closeTab(tab.id)
-                            } label: {
-                                Label(language.text("browser.close_tab"), systemImage: "xmark")
-                            }
-                            Button {
-                                beginRename(tab)
-                            } label: {
-                                Label(language.text("browser.rename_tab"), systemImage: "pencil")
-                            }
-                            .tint(AppTheme.accent)
+                        Button {
+                            beginRename(tab)
+                        } label: {
+                            Label(language.text("browser.rename_tab"), systemImage: "pencil")
                         }
+                        .tint(AppTheme.accent)
                     }
                 }
             }
@@ -160,45 +128,5 @@ struct FilesTabSwitcherView: View {
     private func beginRename(_ tab: FilesTabState) {
         renameText = tab.displayTitle(defaultTitle: language.text("browser.tabs_root"))
         renameTargetID = tab.id
-    }
-}
-
-struct FileFavoriteRow: View {
-    let favorite: FileFavorite
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "star.fill")
-                .foregroundStyle(AppTheme.accent)
-                .frame(width: 28)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(favorite.name)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(favorite.path)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
-            Spacer()
-        }
-        .contentShape(Rectangle())
-        .padding(.vertical, 3)
-    }
-}
-
-extension FileFavorite {
-    var destination: FileBrowserDestination {
-        let container = FileFavoriteContainerRoot.containerPath(for: path) ?? path
-        return FileBrowserDestination(
-            containerPath: container,
-            startPath: path,
-            title: name,
-            bundleID: nil
-        )
     }
 }

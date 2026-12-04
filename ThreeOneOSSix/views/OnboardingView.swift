@@ -223,13 +223,42 @@ struct OnboardingView: View {
             VStack(alignment: .leading, spacing: 10) {
                 versionRow(icon: "checkmark.circle.fill", title: "iOS 17", value: ExploitSupportPolicy.verifiedIOS17Range, color: .green)
                 versionRow(icon: "checkmark.circle.fill", title: "iOS 18", value: ExploitSupportPolicy.verifiedIOS18Range, color: .green)
-                versionRow(
-                    icon: "checkmark.circle.fill",
-                    title: "iOS 26",
-                    value: "\(ExploitSupportPolicy.verifiedIOS26BadQueryRange) · \(ExploitSupportPolicy.verifiedIOS26WorseQueryRange)",
-                    color: .green
+                versionRow(icon: "checkmark.circle.fill", title: "iOS 26", value: ExploitSupportPolicy.verifiedIOS26Range, color: .green)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        Text("iOS 27.0").font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(language.text("onboarding.beta")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                    ForEach(ExploitSupportPolicy.verifiedIOS27Builds, id: \.build) { v in
+                        let betaLabel = language.text("onboarding.developer_beta", "\(v.beta)")
+                            + (v.publicBeta.map {
+                                " · " + language.text("onboarding.public_beta", "\($0)")
+                            } ?? "")
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 12) {
+                                Text(betaLabel)
+                                Spacer()
+                                Text(v.build)
+                                    .font(.caption.monospaced().weight(.medium))
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(betaLabel)
+                                Text(v.build)
+                                    .font(.caption.monospaced().weight(.medium))
+                            }
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 24)
+                    }
+                }
+                .padding(12)
+                .background(
+                    Color(uiColor: .secondarySystemBackground),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                 )
-                versionRow(icon: "checkmark.circle.fill", title: "iOS 27", value: ExploitSupportPolicy.verifiedIOS27Range, color: .green)
             }
 
             Text(language.text("onboarding.versions_footer", AppInfo.osVersion, AppInfo.osBuild))
@@ -398,5 +427,66 @@ struct OnboardingView: View {
             navigationDirection = direction
             step = destination
         }
+    }
+}
+
+enum OnboardingStore {
+    static let completedVersionKey = "onboarding.completedVersion"
+    static let completedFingerprintKey = "onboarding.completedFingerprint"
+
+    static var currentVersion: String {
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        return "\(v) (\(b))"
+    }
+
+    /// Per-install token: executable mtime changes on every overwrite even if version stays the same.
+    static var bundleToken: String {
+        if let exe = Bundle.main.executablePath,
+           let attrs = try? FileManager.default.attributesOfItem(atPath: exe),
+           let date = attrs[.modificationDate] as? Date {
+            return String(Int(date.timeIntervalSince1970))
+        }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: Bundle.main.bundlePath),
+           let date = (attrs[.creationDate] as? Date) ?? (attrs[.modificationDate] as? Date) {
+            return String(Int(date.timeIntervalSince1970))
+        }
+        return "0"
+    }
+
+    static var currentFingerprint: String { "\(currentVersion)#\(bundleToken)" }
+
+    static var completedVersion: String? {
+        UserDefaults.standard.string(forKey: completedVersionKey)
+    }
+
+    static var completedFingerprint: String? {
+        UserDefaults.standard.string(forKey: completedFingerprintKey)
+    }
+
+    static func shouldShow() -> Bool {
+#if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--skip-onboarding") { return false }
+        if ProcessInfo.processInfo.arguments.contains("--reset-onboarding") { return true }
+#endif
+        let fp = currentFingerprint
+        if let stored = completedFingerprint, !stored.isEmpty {
+            return stored != fp
+        }
+        // Migration: old installs only have completedVersion
+        if let completed = completedVersion, !completed.isEmpty {
+            if completed == currentVersion {
+                // Same version, migrate silently — next overwrite will be detected via fingerprint
+                UserDefaults.standard.set(fp, forKey: completedFingerprintKey)
+                return false
+            }
+            return true
+        }
+        return true
+    }
+
+    static func markCompleted() {
+        UserDefaults.standard.set(currentVersion, forKey: completedVersionKey)
+        UserDefaults.standard.set(currentFingerprint, forKey: completedFingerprintKey)
     }
 }
